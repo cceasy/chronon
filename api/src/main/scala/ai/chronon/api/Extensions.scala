@@ -100,6 +100,7 @@ object Extensions {
 
     private val SecondMillis: Long = 1000
     val MinuteMillis: Long = 60 * SecondMillis
+    val OneMinute: Long = MinuteMillis
     val FiveMinutes: Long = 5 * MinuteMillis
     private val defaultPartitionSize: api.TimeUnit = api.TimeUnit.DAYS
     val onePartition: api.Window = new api.Window(1, defaultPartitionSize)
