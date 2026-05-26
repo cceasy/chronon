@@ -153,25 +153,8 @@ public class ChrononServiceLauncher extends Launcher {
         java.util.LinkedHashMap<String, String> attrs = new java.util.LinkedHashMap<>();
         attrs.put("service.name", defaultServiceName);
 
-        String envResourceAttrs = envLookup.apply("OTEL_RESOURCE_ATTRIBUTES");
-        if (envResourceAttrs != null && !envResourceAttrs.trim().isEmpty()) {
-            for (String pair : envResourceAttrs.trim().split(",")) {
-                String[] kv = pair.split("=", 2);
-                if (kv.length == 2) {
-                    attrs.put(kv[0].trim(), kv[1].trim());
-                }
-            }
-        }
-
-        String chrononResourceAttrs = System.getProperty(OtelMetricsReporter.MetricsExporterResourceKey(), "");
-        if (!chrononResourceAttrs.trim().isEmpty()) {
-            for (String pair : chrononResourceAttrs.trim().split(",")) {
-                String[] kv = pair.split("=", 2);
-                if (kv.length == 2) {
-                    attrs.put(kv[0].trim(), kv[1].trim());
-                }
-            }
-        }
+        mergeKeyValuePairs(attrs, envLookup.apply("OTEL_RESOURCE_ATTRIBUTES"));
+        mergeKeyValuePairs(attrs, System.getProperty(OtelMetricsReporter.MetricsExporterResourceKey(), ""));
 
         String envServiceName = envLookup.apply("OTEL_SERVICE_NAME");
         if (envServiceName != null && !envServiceName.trim().isEmpty()) {
@@ -184,6 +167,16 @@ public class ChrononServiceLauncher extends Launcher {
             sb.append(k).append('=').append(v);
         });
         return sb.toString();
+    }
+
+    private static void mergeKeyValuePairs(java.util.LinkedHashMap<String, String> target, String commaSeparatedPairs) {
+        if (commaSeparatedPairs == null || commaSeparatedPairs.trim().isEmpty()) return;
+        for (String pair : commaSeparatedPairs.trim().split(",")) {
+            String[] kv = pair.split("=", 2);
+            if (kv.length == 2) {
+                target.put(kv[0].trim(), kv[1].trim());
+            }
+        }
     }
 
     public static void main(String[] args) {
