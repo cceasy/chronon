@@ -1,37 +1,76 @@
-# Repository Guidelines
+# Building
+We use the mill build system for this project. A couple of examples of command incantations:
+- Clean the build artifacts: `./mill clean`
+- Build the whole repo: `./mill __.compile`
+- Build a module: `./mill cloud_gcp.compile`
+- Run tests in a module: `./mill cloud_gcp.test`
+- Run a particular test case inside a test class: `./mill spark.test.testOnly "ai.chronon.spark.kv_store.KVUploadNodeRunnerTest" -- -z "should handle GROUP_BY_UPLOAD_TO_KV successfully"`
+- Run specific tests that match a pattern: `./mill spark.test.testOnly "ai.chronon.spark.analyzer.*"`
+- List which modules / tasks are available: `./mill resolve _`
 
-## Project Structure & Modules
-- Scala services live in top-level modules such as `api`, `aggregator`, `service`, `spark`, and `flink`; shared utilities sit in `service_commons` and `online`.
-- Python tooling is under `python/` with packaging and entrypoints managed by Mill.
-- Infrastructure and deployment assets reside in `docker/`, `cloud_aws/`, `cloud_gcp/`, and helper scripts in `scripts/`.
-- Docs and design notes live in `docs/` and `devnotes.md`; build definitions are in `build.mill` plus per-module `package.mill` files.
+# Workflow
+- Make sure to sanity check compilation works when you’re done making a series of code changes
+- When done with compilation checks, make sure to run the related unit tests as well (either for the class or module)
+- When applicable, suggest test additions / extensions to go with your code changes
 
-## Build, Test, and Development Commands
-- Install prerequisites: Thrift 0.22, Java 11, Scala 2.12, Python 3.11+.
-- Compile all Scala modules: `./mill __.compile`.
-- Format Scala code: `./mill __.reformat`.
-- Build Scala assemblies: `./mill __.assembly`.
-- Run Scala tests (pattern match): `./mill spark.test.testOnly "ai.chronon.spark.analyzer.*"`; run module tests: `./mill api.test`.
-- Python lint: `./mill python.ruffCheck --fix`; Python tests: `./mill python.test`; coverage: `./mill python.test.coverageReport --omit='**/test/**,**/out/**'`.
-- Build Python artifacts: `./mill python.wheel`, `./mill python.bundle`, or `./mill python.installEditable` for local development.
+# Code Commenting Style
+- Only add comments and scaladoc that provide non-obvious context, assumptions, or implementation details
+- DO NOT add comments that simply describe what the code does (e.g., "creates a table", "returns the result")
+- DO NOT add scaladoc that just restates parameter names or types
+- DO add comments that explain:
+    - Why something is done a certain way (e.g., "Deterministic seed for repeatable comparisons")
+    - Important assumptions (e.g., "tsMillis ignored by multiPut for streaming tables")
+    - Non-obvious behavior (e.g., "Ordering across threads doesn't matter for percentile/mean computation")
+    - Implementation details that aren't clear from the code (e.g., "READ TileKey construction: tileStartTs deliberately None")
+- Keep comments concise and focused on the "why" rather than the "what"
 
-## Coding Style & Naming Conventions
-- Follow existing Scala package naming (e.g., `ai.chronon.*`) and Python module names mirroring directory paths.
-- Prefer descriptive identifiers; avoid single-letter names outside short loops.
-- Maintain two-space indentation for Scala and standard PEP8-compatible formatting for Python (enforced by ruff).
-- Run `./mill __.reformat` before commits to satisfy scalafmt checks; keep imports organized automatically by the formatter.
+## Project Overview
 
-## Testing Guidelines
-- Keep tests close to their modules (e.g., `spark/test`, `api/test`, `python/test`).
-- Name Scala tests with `*Test` suffix and Python tests as `test_*.py`.
-- When adding features, provide targeted unit tests and run the closest module test target (`./mill <module>.test` or `./mill python.test`).
+zipline-chronon is a fork of Airbnb's Chronon, a feature engineering platform that helps ML teams compute and serve features consistently across training and production environments. The platform solves the critical challenge of training-serving skew by ensuring features computed during model training exactly match what's served in production.
 
-## Commit & Pull Request Guidelines
-- Write clear commit messages summarizing the change and scope; align with existing style (imperative mood, concise subject).
-- Always format code (`./mill __.reformat` and `./mill python.ruffCheck --fix`) and rerun relevant tests before pushing.
-- Include context in PRs: purpose, impacted modules, test commands executed, and any deployment or data implications; attach screenshots only when UI artifacts are affected.
-- Optional helper: define `alias mill_scalafmt='./mill __.reformat'` and use the `zpush` function from `devnotes.md` to format, commit, and push in one step.
+Key enhancements in this fork:
+- Additional cloud connectors (BigQuery, Hudi, Glue, Iceberg, BigTable, DynamoDB, Pub/Sub)
+- Performance optimizations including tiling architecture for <10ms feature serving
+- Enhanced compiler support for GCP and AWS
+- Support for temporally accurate label attribution
 
-## Security & Configuration Tips
-- Prefer provided dependencies where possible (see `package.mill` examples) to keep assemblies slim and avoid bundling cluster-provided libraries.
-- When integrating cloud connectors (AWS/GCP), keep credentials out of the repo and rely on environment-based auth; validate configs in `cloud_aws/` and `cloud_gcp/` before deployment.
+## Architecture
+
+### Core Concepts
+- **Source**: Universal data adapter connecting to various data sources (batch tables, streaming topics). Provides unified interface for different data formats
+- **GroupBy**: Aggregation engine that transforms raw events into ML features. Runs on both Spark (batch) and Flink (streaming) with operations like SUM, COUNT, AVG over time windows
+- **Join**: Temporal feature orchestrator that assembles point-in-time correct feature vectors. Unlike traditional joins, specifically designed for ML feature assembly with historical accuracy
+- **StagingQuery**: Arbitrary Spark SQL computations for data preprocessing
+
+### Module Structure
+- `api/`: Core API definitions (Python client, Thrift IDL, Scala API)
+- `aggregator/`: Core aggregation logic and windowing
+- `spark/`: Batch processing jobs for historical feature computation
+- `flink/`: Streaming jobs for real-time feature updates
+- `online/`: Online feature serving components (KV stores)
+- `service/`: HTTP service for feature serving
+- `cloud_aws/`: AWS integrations (DynamoDB, EMR, S3)
+- `cloud_gcp/`: GCP integrations (BigQuery, BigTable, Dataproc)
+
+### Data Flow
+1. **Offline Path**: Spark jobs process historical data for model training
+2. **Online Path**: Flink jobs process real-time events for serving
+3. **Serving Layer**: Low-latency KV stores (BigTable, DynamoDB) for feature retrieval
+4. **Consistency**: Ensures online/offline feature parity through shared computation logic
+
+### Key Features
+- **Lambda Architecture**: Dual-mode execution running features in both batch (Spark) and real-time (Flink), ensuring consistency between training and serving
+- **Tiling Architecture**: Pre-aggregation system storing intermediate results at multiple granularities, reducing serving latency to <10ms
+- **Derived Features**: On-the-fly calculations using SQL expressions, computed at serving time
+- **Chained Features**: Multi-stage pipelines where outputs cascade through transformations
+- **Schema Evolution**: Safe handling of changing schemas through versioning and compatibility checks
+
+### System Components
+- **Fetcher Service**: High-performance feature serving built on Vert.x, retrieves features in <10ms using caching and parallel I/O
+- **Compiler & Validation**: Converts Python definitions to optimized Spark/Flink jobs, ensures online/offline consistency
+- **Serialization**: Uses Thrift for configuration/KV store data, Avro for streaming
+
+### Important Limitations
+- Derived features NOT computed during Flink streaming (only at serving)
+- Chained features require Spark for streaming (Flink lacks dynamic lookups)
+- Tiling requires careful configuration based on data characteristics
