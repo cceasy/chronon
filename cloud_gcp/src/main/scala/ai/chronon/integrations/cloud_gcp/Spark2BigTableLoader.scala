@@ -90,7 +90,10 @@ object Spark2BigTableLoader {
       spark.sparkContext.getConf.getAll.collect {
         case (k, v) if k.startsWith("spark.bigtable.") => k -> v
       }.toMap
-    logger.info(s"Forwarding BigTable connector options from Spark conf: $passthroughBtOptions")
+    // Log keys only: some spark.bigtable.* options (e.g. spark.bigtable.auth.credentials_provider.args.*)
+    // can carry secrets, which the connector itself masks in its own logging.
+    logger.info(
+      s"Forwarding BigTable connector options from Spark conf: ${passthroughBtOptions.keys.toSeq.sorted.mkString(", ")}")
 
     // filter to only include data for the specified end date
     val partitionFilter = s"WHERE ds = '$endDate'"
