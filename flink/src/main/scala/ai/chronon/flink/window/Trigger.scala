@@ -30,16 +30,9 @@ class AlwaysFireOnElementTrigger extends Trigger[ProjectedEvent, TimeWindow] {
       window: TimeWindow,
       ctx: Trigger.TriggerContext
   ): TriggerResult =
-    // Fire when window is closing to ensure final complete tile is emitted with isComplete=true.
-    // This is critical for client-side caching in SFS.
-    // We don't need to PURGE here since we don't have explicit state.
-    // Flink's "Window Lifecycle" doc: "The window is completely removed when the time (event or processing time)
-    // passes its end timestamp plus the user-specified allowed lateness"
-    if (time >= window.maxTimestamp()) {
-      TriggerResult.FIRE
-    } else {
-      TriggerResult.CONTINUE
-    }
+    // Every element has already fired the latest aggregate. Firing again on Flink's cleanup timer would rewrite the
+    // same IR for every key in the window at once, causing a synchronized KV-store write spike.
+    TriggerResult.CONTINUE
 
   // This Trigger doesn't hold state, so we don't need to do anything when the window is purged.
   override def clear(
@@ -147,8 +140,9 @@ class BufferedProcessingTimeTrigger(bufferSizeMillis: Long) extends Trigger[Proj
     * Flink automatically sets up an event timer for the end of the window (+ allowed lateness) as soon as it
     * sees the first element in it. See 'registerCleanupTimer' in Flink's 'WindowOperator.java'.
     *
-    * When the window is closing (timestamp >= window.maxTimestamp()), we always fire to ensure a final
-    * "complete" tile is emitted with isComplete=true. This is critical for client-side caching in SFS.
+    * At window cleanup, fire only if the processing-time timer proves that new elements have not been emitted yet.
+    * Once that timer has fired, rewriting the same accumulator only to mark it complete creates a synchronized
+    * KV-store write spike without changing the aggregate.
     */
   override def onEventTime(
       timestamp: Long,
@@ -159,14 +153,9 @@ class BufferedProcessingTimeTrigger(bufferSizeMillis: Long) extends Trigger[Proj
       nextTimerTimestampStateDescriptor
     )
 
-    // Always fire when window is closing to ensure final complete tile is emitted.
-    // We check timestamp first (regardless of timer state) because the processing-time
-    // buffer timer may have already fired and nulled out nextTimerTimestampState before
-    // this window-close event arrives. Timer cleanup is handled by clear() which Flink
-    // calls immediately after this method returns.
-    if (timestamp >= window.maxTimestamp()) {
-      TriggerResult.FIRE
-    } else if (nextTimerTimestampState.value() != null) {
+    // A non-null timer means at least one element is still buffered. If the buffer timer already fired, state is null
+    // and the latest accumulator has already been emitted, so the cleanup timer must not emit it again.
+    if (nextTimerTimestampState.value() != null) {
       TriggerResult.FIRE
     } else {
       TriggerResult.CONTINUE

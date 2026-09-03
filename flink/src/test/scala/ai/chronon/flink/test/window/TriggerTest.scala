@@ -44,24 +44,24 @@ class TriggerTest extends AnyFlatSpec with Matchers with MockitoSugar {
     result shouldBe TriggerResult.CONTINUE
   }
 
-  it should "return FIRE on onEventTime when time equals window max timestamp" in {
+  it should "not re-fire an already-emitted aggregate when time equals window max timestamp" in {
     val trigger = new AlwaysFireOnElementTrigger()
     val mockCtx = mock[Trigger.TriggerContext]
     val window = new TimeWindow(0, 1000)
 
     val result = trigger.onEventTime(window.maxTimestamp(), window, mockCtx)
 
-    result shouldBe TriggerResult.FIRE
+    result shouldBe TriggerResult.CONTINUE
   }
 
-  it should "return FIRE on onEventTime when time exceeds window max timestamp" in {
+  it should "not re-fire an already-emitted aggregate when time exceeds window max timestamp" in {
     val trigger = new AlwaysFireOnElementTrigger()
     val mockCtx = mock[Trigger.TriggerContext]
     val window = new TimeWindow(0, 1000)
 
     val result = trigger.onEventTime(window.maxTimestamp() + 100, window, mockCtx)
 
-    result shouldBe TriggerResult.FIRE
+    result shouldBe TriggerResult.CONTINUE
   }
 
   "BufferedProcessingTimeTrigger" should "return CONTINUE on element and register timer when no timer exists" in {
@@ -141,7 +141,7 @@ class TriggerTest extends AnyFlatSpec with Matchers with MockitoSugar {
     result shouldBe TriggerResult.CONTINUE
   }
 
-  it should "return FIRE on onEventTime at window max timestamp even without pending state" in {
+  it should "not re-fire at window max timestamp without pending state" in {
     val trigger = new BufferedProcessingTimeTrigger(100L)
     val mockCtx = mock[Trigger.TriggerContext]
     val mockState = mock[ValueState[java.lang.Long]]
@@ -152,10 +152,10 @@ class TriggerTest extends AnyFlatSpec with Matchers with MockitoSugar {
 
     val result = trigger.onEventTime(window.maxTimestamp(), window, mockCtx)
 
-    result shouldBe TriggerResult.FIRE
+    result shouldBe TriggerResult.CONTINUE
   }
 
-  it should "return FIRE on onEventTime after window max timestamp even without pending state" in {
+  it should "not re-fire after window max timestamp without pending state" in {
     val trigger = new BufferedProcessingTimeTrigger(100L)
     val mockCtx = mock[Trigger.TriggerContext]
     val mockState = mock[ValueState[java.lang.Long]]
@@ -166,7 +166,7 @@ class TriggerTest extends AnyFlatSpec with Matchers with MockitoSugar {
 
     val result = trigger.onEventTime(window.maxTimestamp() + 100, window, mockCtx)
 
-    result shouldBe TriggerResult.FIRE
+    result shouldBe TriggerResult.CONTINUE
   }
 
   it should "fire at window close even with pending timer (cleanup delegated to clear())" in {
@@ -218,11 +218,10 @@ class TriggerTest extends AnyFlatSpec with Matchers with MockitoSugar {
     verify(mockState).clear()
   }
 
-  // Tests for allowedLateness scenarios
-  // When allowedLateness is configured, Flink's cleanup timer fires at window.maxTimestamp() + allowedLateness
-  // Our trigger should still fire correctly in these cases
+  // Tests for allowedLateness scenarios. Flink's cleanup timer fires at window.maxTimestamp() + allowedLateness,
+  // but it must not rewrite an accumulator that was already emitted.
 
-  "AlwaysFireOnElementTrigger with allowedLateness" should "fire when cleanup timer fires at maxTimestamp + allowedLateness" in {
+  "AlwaysFireOnElementTrigger with allowedLateness" should "not re-fire at cleanup" in {
     val trigger = new AlwaysFireOnElementTrigger()
     val mockCtx = mock[Trigger.TriggerContext]
     val window = new TimeWindow(0, 1000)
@@ -233,10 +232,10 @@ class TriggerTest extends AnyFlatSpec with Matchers with MockitoSugar {
 
     val result = trigger.onEventTime(cleanupTimerTime, window, mockCtx)
 
-    result shouldBe TriggerResult.FIRE
+    result shouldBe TriggerResult.CONTINUE
   }
 
-  "BufferedProcessingTimeTrigger with allowedLateness" should "fire when cleanup timer fires at maxTimestamp + allowedLateness without pending state" in {
+  "BufferedProcessingTimeTrigger with allowedLateness" should "not re-fire at cleanup without pending state" in {
     val trigger = new BufferedProcessingTimeTrigger(100L)
     val mockCtx = mock[Trigger.TriggerContext]
     val mockState = mock[ValueState[java.lang.Long]]
@@ -244,15 +243,14 @@ class TriggerTest extends AnyFlatSpec with Matchers with MockitoSugar {
     val allowedLateness = 60000L // 1 minute
 
     when(mockCtx.getPartitionedState(any[ValueStateDescriptor[java.lang.Long]]())).thenReturn(mockState)
-    when(mockState.value()).thenReturn(null) // No pending timer - this was the bug scenario
+    when(mockState.value()).thenReturn(null)
 
     // Flink calls onEventTime at window.maxTimestamp() + allowedLateness when allowedLateness is configured
     val cleanupTimerTime = window.maxTimestamp() + allowedLateness
 
     val result = trigger.onEventTime(cleanupTimerTime, window, mockCtx)
 
-    // Should still fire because cleanupTimerTime >= window.maxTimestamp()
-    result shouldBe TriggerResult.FIRE
+    result shouldBe TriggerResult.CONTINUE
   }
 
   it should "fire at cleanup time with pending state (cleanup delegated to clear())" in {
@@ -276,8 +274,8 @@ class TriggerTest extends AnyFlatSpec with Matchers with MockitoSugar {
     verify(mockState, never()).clear()
   }
 
-  // Test the specific bug scenario: processing-time timer fires, clears state, then window close
-  "BufferedProcessingTimeTrigger bug scenario" should "fire final tile even after processing-time timer cleared state" in {
+  // A processing-time fire followed by window cleanup used to duplicate every tile.
+  "BufferedProcessingTimeTrigger deduplication" should "not re-fire after the processing-time timer flushed state" in {
     val trigger = new BufferedProcessingTimeTrigger(100L)
     val mockCtx = mock[Trigger.TriggerContext]
     val mockState = mock[ValueState[java.lang.Long]]
@@ -294,10 +292,8 @@ class TriggerTest extends AnyFlatSpec with Matchers with MockitoSugar {
     when(mockState.value()).thenReturn(null)
 
     // Step 3: Cleanup timer fires at window.maxTimestamp()
-    // This is where the bug was - original code would return CONTINUE here
     val eventTimeResult = trigger.onEventTime(window.maxTimestamp(), window, mockCtx)
 
-    // With the fix, it should return FIRE to emit final complete tile
-    eventTimeResult shouldBe TriggerResult.FIRE
+    eventTimeResult shouldBe TriggerResult.CONTINUE
   }
 }

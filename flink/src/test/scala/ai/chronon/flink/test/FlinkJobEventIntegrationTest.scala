@@ -118,9 +118,8 @@ class FlinkJobEventIntegrationTest extends AnyFlatSpec with BeforeAndAfter {
     val writeEventCreatedDS = CollectSink.values.toScala
 
     // BASIC ASSERTIONS
-    // Each element triggers a tile emission, plus each window fires again on close to ensure
-    // final complete tile. With 3 keys (each in separate window), we get 3 + 3 = 6 emissions.
-    writeEventCreatedDS.size shouldBe elements.size * 2
+    // Each element triggers one tile emission. Window cleanup must not rewrite the same aggregate.
+    writeEventCreatedDS.size shouldBe elements.size
 
     // check that the timestamps of the written out events match the input events
     // we use a Set as we can have elements out of order given we have multiple tasks
