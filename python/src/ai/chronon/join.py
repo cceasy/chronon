@@ -351,9 +351,9 @@ def Join(
     table_properties: Dict[str, str] = None,
     online: bool = False,
     production: bool = False,
-    sample_percent: float = 100.0,
+    sample_percent: float = 10.0,
     check_consistency: bool = None,
-    consistency_sample_percent: float = 5.0,
+    consistency_sample_percent: float = 50.0,
     use_long_names: bool = False,
     # execution params
     offline_schedule: str = "@daily",
