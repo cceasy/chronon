@@ -102,22 +102,21 @@ class MetadataStore(fetchContext: FetchContext) extends ThrottledLogging {
       val context =
         if (result.isSuccess) metrics.Metrics.Context(metrics.Metrics.Environment.MetaDataFetching, result.get.join)
         else metrics.Metrics.Context(metrics.Metrics.Environment.MetaDataFetching, join = name)
-      // Throw exception after metrics. No join metadata is bound to be a critical failure.
-      // This will ensure that a Failure is never cached in the getJoinConf TTLCache
       if (result.isFailure) {
         context.withSuffix("join").incrementException(result.failed.get)
-        throw result.failed.get
+      } else {
+        context
+          .withSuffix("join")
+          .distribution(metrics.Metrics.Name.LatencyMillis, System.currentTimeMillis() - startTimeMs)
       }
-      context
-        .withSuffix("join")
-        .distribution(metrics.Metrics.Name.LatencyMillis, System.currentTimeMillis() - startTimeMs)
       result
     },
     { join =>
       import ai.chronon.online.metrics
       metrics.Metrics.Context(environment = "join.meta.fetch", join = join)
     },
-    ttlMillis = fetchContext.joinConfTtlMillis
+    ttlMillis = fetchContext.joinConfTtlMillis,
+    isValid = (joinOps: Try[JoinOps]) => joinOps.isSuccess
   )
 
   def putJoinConf(join: Join): Future[Boolean] = {

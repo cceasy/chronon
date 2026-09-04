@@ -113,7 +113,8 @@ trait KVStore {
         if (resp.values.isFailure) {
           Failure(buildException(resp.values.failed.get))
         } else {
-          Success(resp.latest.get.bytes)
+          // A successful-but-empty result (e.g. kvstore missing key) must surface as a Failure, not a thrown exception
+          resp.latest.map(_.bytes)
         }
     }
   }
