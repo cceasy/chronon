@@ -32,7 +32,8 @@ import org.slf4j.LoggerFactory
 
 import java.util
 
-class ConsistencyJob(session: SparkSession, joinConf: Join, endDate: String) extends Serializable {
+class ConsistencyJob(session: SparkSession, joinConf: Join, endDate: String, startPartition: Option[String] = None)
+    extends Serializable {
   @transient lazy val logger: Logger = LoggerFactory.getLogger(getClass)
 
   private val tblProperties: Map[String, String] = Option(joinConf.metaData.tableProperties)
@@ -140,15 +141,18 @@ class ConsistencyJob(session: SparkSession, joinConf: Join, endDate: String) ext
       throw new IllegalArgumentException(errorMsg)
     }
 
+    // startPartition (when set, = ds) bounds the comparison to a single ds instead of every unfilled ds
+    // back to the beginning of the logged table. It is also passed to the inner join below so the offline
+    // recompute is scoped to the same range.
     val unfilledRanges = tableUtils
       .unfilledRanges(joinConf.metaData.comparisonTable,
-                      PartitionRange(null, endDate),
+                      PartitionRange(startPartition.orNull, endDate),
                       Some(Seq(joinConf.metaData.loggedTable)))
       .getOrElse(Seq.empty)
     if (unfilledRanges.isEmpty) return
     val join = new chronon.spark.Join(buildComparisonJoin(), unfilledRanges.last.end, TableUtils(session))
     logger.info("Starting compute Join for comparison table")
-    val compareDf = join.computeJoin(Some(30))
+    val compareDf = join.computeJoin(Some(30), startPartition)
     logger.info("======= side-by-side comparison schema =======")
     logger.info(compareDf.schema.pretty)
   }

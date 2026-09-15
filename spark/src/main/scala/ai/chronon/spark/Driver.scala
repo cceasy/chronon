@@ -541,7 +541,8 @@ object Driver {
       new ConsistencyJob(
         args.sparkSession,
         joinConf,
-        args.endDate()
+        args.endDate(),
+        args.startPartition.toOption
       ).buildComparisonTable()
     }
   }

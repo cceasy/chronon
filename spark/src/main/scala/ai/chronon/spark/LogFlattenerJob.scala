@@ -176,14 +176,15 @@ class LogFlattenerJob(session: SparkSession,
   }
 
   private def fetchSchemas(hashes: Seq[String]): Map[String, String] = {
-    val schemaTableDs = tableUtils.lastAvailablePartition(schemaTable)
-    if (schemaTableDs.isEmpty) {
-      throw new Exception(s"$schemaTable has no partitions available!")
-    }
-
+    // A logged schema_hash may have last been published on an earlier ds than the logs referencing it
+    // (e.g. a fetcher restart that publishes a new hash near a day boundary), so resolve over a bounded
+    // lookback window ending at endDate rather than only the latest partition. schema_hash is an immutable
+    // md5 of the schema, so any duplicates across days carry the same value and collapse harmlessly in toMap.
+    val lookbackStart = tableUtils.partitionSpec.shift(endDate, -LogFlattenerJob.SchemaLookbackDays)
     session
       .table(schemaTable)
-      .where(col(tableUtils.partitionColumn) === schemaTableDs.get)
+      .where(col(tableUtils.partitionColumn) >= lookbackStart)
+      .where(col(tableUtils.partitionColumn) <= endDate)
       .where(col(Constants.SchemaHash).isin(hashes.toSeq: _*))
       .select(
         col(Constants.SchemaHash),
@@ -220,7 +221,10 @@ class LogFlattenerJob(session: SparkSession,
     val start = System.currentTimeMillis()
     val columnBeforeCount = columnCount()
     val rowCounts = unfilledRanges.map { unfilled =>
-      val rawDf = tableUtils.scanDf(null, logTable).where(col("name") === joinName)
+      // Scope the input to the range being filled; otherwise scanDf(null, ...) reads the entire raw-log
+      // history every run (re-flattening all ds and failing on any malformed schema_hash left in old
+      // partitions). With --start-partition=ds --end-date=ds this reads exactly that ds.
+      val rawDf = tableUtils.scanDf(null, logTable, range = Some(unfilled)).where(col("name") === joinName)
       val schemaHashes = rawDf.select(col(Constants.SchemaHash)).distinct().collect().map(_.getString(0)).toSeq
       val schemaStringsMap = fetchSchemas(schemaHashes)
 
@@ -258,6 +262,11 @@ class LogFlattenerJob(session: SparkSession,
 }
 
 object LogFlattenerJob {
+
+  // How many days back fetchSchemas looks for a schema_hash referenced by the logs. Covers a fetcher
+  // restart that published a new hash on a prior ds; kept small since the fetcher republishes each
+  // served join's schema roughly every couple of hours.
+  val SchemaLookbackDays: Int = 3
 
   def readSchemaTableProperties(tableUtils: TableUtils, logTable: String): Map[String, String] = {
     val curTblProps = tableUtils.getTableProperties(logTable).getOrElse(Map.empty)
