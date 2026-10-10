@@ -1300,7 +1300,8 @@ object GroupByUploadTest {
 
     // decoded(1) = tailHopIrs (list of list of structs)
     val tailHops = decoded(1).asInstanceOf[java.util.List[java.util.List[Array[Any]]]]
-    tailHops.size() shouldBe 3
+    // One list per DefaultResolution.hopSizes tier: day, hour, 5min, 1min
+    tailHops.size() shouldBe 4
 
     // inspect the first index - daily
     val dailyResolution = tailHops.get(0)
@@ -1320,8 +1321,9 @@ object GroupByUploadTest {
     secondHourlyElement(0).asInstanceOf[Long] shouldBe 10L // single 10
     secondHourlyElement(1).asInstanceOf[Long] shouldBe 1691578800000L // August 9, 2023 11:00:00 AM
 
-    // inspect the third index - five minute
+    // the 5min and 1min tiers stay empty: both windows (30d, 7d) tail-hop at day/hour granularity
     tailHops.get(2).size() shouldBe 0
+    tailHops.get(3).size() shouldBe 0
   }
 }
 
