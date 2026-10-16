@@ -1315,46 +1315,57 @@ object Driver {
     val args = new Args(baseArgs)
     val skipExit = args.noExit()
     var shouldExit = true
-    args.subcommand match {
-      case Some(x) =>
-        x match {
-          case args.JoinBackFillArgs         => JoinBackfill.run(args.JoinBackFillArgs)
-          case args.GroupByBackfillArgs      => GroupByBackfill.run(args.GroupByBackfillArgs)
-          case args.StagingQueryBackfillArgs => StagingQueryBackfill.run(args.StagingQueryBackfillArgs)
-          case args.GroupByUploadArgs        => GroupByUploader.run(args.GroupByUploadArgs)
-          case args.GroupByStreamingArgs =>
-            shouldExit = false
-            GroupByStreaming.run(args.GroupByStreamingArgs)
+    try {
+      args.subcommand match {
+        case Some(x) =>
+          x match {
+            case args.JoinBackFillArgs         => JoinBackfill.run(args.JoinBackFillArgs)
+            case args.GroupByBackfillArgs      => GroupByBackfill.run(args.GroupByBackfillArgs)
+            case args.StagingQueryBackfillArgs => StagingQueryBackfill.run(args.StagingQueryBackfillArgs)
+            case args.GroupByUploadArgs        => GroupByUploader.run(args.GroupByUploadArgs)
+            case args.GroupByStreamingArgs =>
+              shouldExit = false
+              GroupByStreaming.run(args.GroupByStreamingArgs)
 
-          case args.MetadataUploaderArgs => MetadataUploader.run(args.MetadataUploaderArgs)
-          case args.GroupByUploadToKVBulkLoadArgs =>
-            GroupByUploadToKVBulkLoad.run(args.GroupByUploadToKVBulkLoadArgs)
-          case args.FetcherCliArgs           => FetcherCli.run(args.FetcherCliArgs)
-          case args.LogFlattenerArgs         => LogFlattener.run(args.LogFlattenerArgs)
-          case args.ComparisonTableArgs      => BuildComparisonTable.run(args.ComparisonTableArgs)
-          case args.ConsistencyMetricsArgs   => ConsistencyMetricsCompute.run(args.ConsistencyMetricsArgs)
-          case args.CompareJoinQueryArgs     => CompareJoinQuery.run(args.CompareJoinQueryArgs)
-          case args.AnalyzerArgs             => Analyzer.run(args.AnalyzerArgs)
-          case args.MetadataExportArgs       => MetadataExport.run(args.MetadataExportArgs)
-          case args.JoinBackfillLeftArgs     => JoinBackfillLeft.run(args.JoinBackfillLeftArgs)
-          case args.JoinBackfillFinalArgs    => JoinBackfillFinal.run(args.JoinBackfillFinalArgs)
-          case args.CreateStatsTableArgs     => CreateSummaryDataset.run(args.CreateStatsTableArgs)
-          case args.SummarizeAndUploadArgs   => SummarizeAndUpload.run(args.SummarizeAndUploadArgs)
-          case args.SourceJobRunArgs         => SourceJobRun.run(args.SourceJobRunArgs)
-          case args.JoinPartJobRunArgs       => JoinPartJobRun.run(args.JoinPartJobRunArgs)
-          case args.MergeJobRunArgs          => MergeJobRun.run(args.MergeJobRunArgs)
-          case args.CheckPartitionArgs       => CheckPartitions.run(args.CheckPartitionArgs)
-          case args.CompareTablesGenericArgs => CompareTablesGeneric.run(args.CompareTablesGenericArgs)
-          case _                             => logger.info(s"Unknown subcommand: $x")
-        }
-      case None => logger.info("specify a subcommand please")
-    }
-    // In cluster deploy mode, avoid System.exit(0) so the YARN ApplicationMaster can
-    // report final status before the JVM shuts down. Without this, YARN sees
-    // "Shutdown hook called before final status was reported" and marks the app as FAILED.
-    val isClusterMode = sys.props.get("spark.submit.deployMode").contains("cluster")
-    if (shouldExit && !skipExit && !isClusterMode) {
-      System.exit(0)
+            case args.MetadataUploaderArgs => MetadataUploader.run(args.MetadataUploaderArgs)
+            case args.GroupByUploadToKVBulkLoadArgs =>
+              GroupByUploadToKVBulkLoad.run(args.GroupByUploadToKVBulkLoadArgs)
+            case args.FetcherCliArgs           => FetcherCli.run(args.FetcherCliArgs)
+            case args.LogFlattenerArgs         => LogFlattener.run(args.LogFlattenerArgs)
+            case args.ComparisonTableArgs      => BuildComparisonTable.run(args.ComparisonTableArgs)
+            case args.ConsistencyMetricsArgs   => ConsistencyMetricsCompute.run(args.ConsistencyMetricsArgs)
+            case args.CompareJoinQueryArgs     => CompareJoinQuery.run(args.CompareJoinQueryArgs)
+            case args.AnalyzerArgs             => Analyzer.run(args.AnalyzerArgs)
+            case args.MetadataExportArgs       => MetadataExport.run(args.MetadataExportArgs)
+            case args.JoinBackfillLeftArgs     => JoinBackfillLeft.run(args.JoinBackfillLeftArgs)
+            case args.JoinBackfillFinalArgs    => JoinBackfillFinal.run(args.JoinBackfillFinalArgs)
+            case args.CreateStatsTableArgs     => CreateSummaryDataset.run(args.CreateStatsTableArgs)
+            case args.SummarizeAndUploadArgs   => SummarizeAndUpload.run(args.SummarizeAndUploadArgs)
+            case args.SourceJobRunArgs         => SourceJobRun.run(args.SourceJobRunArgs)
+            case args.JoinPartJobRunArgs       => JoinPartJobRun.run(args.JoinPartJobRunArgs)
+            case args.MergeJobRunArgs          => MergeJobRun.run(args.MergeJobRunArgs)
+            case args.CheckPartitionArgs       => CheckPartitions.run(args.CheckPartitionArgs)
+            case args.CompareTablesGenericArgs => CompareTablesGeneric.run(args.CompareTablesGenericArgs)
+            case _                             => logger.info(s"Unknown subcommand: $x")
+          }
+        case None => logger.info("specify a subcommand please")
+      }
+      // In cluster deploy mode, avoid System.exit(0) so the YARN ApplicationMaster can
+      // report final status before the JVM shuts down. Without this, YARN sees
+      // "Shutdown hook called before final status was reported" and marks the app as FAILED.
+      val isClusterMode = sys.props.get("spark.submit.deployMode").contains("cluster")
+      if (shouldExit && !skipExit && !isClusterMode) {
+        System.exit(0)
+      }
+    } catch {
+      // Letting the exception escape main only ends the JVM once every non-daemon thread
+      // does. A non-zero exit is what marks the job failed.
+      case e: Throwable =>
+        logger.error("Driver failed", e)
+        if (skipExit) throw e
+        // halt, not exit: a shutdown hook can itself block on a wedged client, and the only
+        // goal here is to stop being mistaken for a running job.
+        else Runtime.getRuntime.halt(1)
     }
   }
 }
