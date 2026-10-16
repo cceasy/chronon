@@ -1,5 +1,6 @@
 package ai.chronon.online.fetcher
 
+import ai.chronon.aggregator.windowing.ResolutionUtils
 import ai.chronon.api.Extensions._
 import ai.chronon.api._
 import ai.chronon.online.KVStore.{GetRequest, GetResponse, TimedValue}
@@ -113,10 +114,17 @@ class GroupByFetcher(fetchContext: FetchContext, metadataStore: MetadataStore)
             streamingKeyBytes
           }
 
-          Some(
-            GetRequest(keyBytes,
-                       groupByServingInfo.groupByOps.streamingDataset,
-                       Some(groupByServingInfo.batchEndTsMillis)))
+          // Scanning from the batch watermark fetches every tile written since the last upload - for
+          // sub-hour windows (1-min tail hop) that is one tile per minute, nearly all of which
+          // updateIrTiled discards as out-of-window. Clamp to the oldest tile any window can still use.
+          // No extra alignment needed: hopSizes nest, so the per-window bound is already on the tile grid.
+          val queryTs = request.atMillis.getOrElse(System.currentTimeMillis())
+          val streamingStartTs = ResolutionUtils
+            .smallestWindowStartMillis(groupByServingInfo.groupBy, queryTs)
+            .map(math.max(groupByServingInfo.batchEndTsMillis, _))
+            .getOrElse(groupByServingInfo.batchEndTsMillis)
+
+          Some(GetRequest(keyBytes, groupByServingInfo.groupByOps.streamingDataset, Some(streamingStartTs)))
 
         // no further aggregation is required - the value in KvStore is good as is
         case Accuracy.SNAPSHOT => None

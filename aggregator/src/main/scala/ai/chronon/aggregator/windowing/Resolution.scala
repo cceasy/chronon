@@ -21,6 +21,7 @@ import ai.chronon.api.Extensions.WindowUtils
 import ai.chronon.api.GroupBy
 import ai.chronon.api.ScalaJavaConversions._
 import ai.chronon.api.TimeUnit
+import ai.chronon.api.TsUtils
 import ai.chronon.api.Window
 
 trait Resolution extends Serializable {
@@ -90,5 +91,27 @@ object ResolutionUtils {
     if (tailHops.isEmpty) WindowUtils.Day.millis
     else tailHops.min
 
+  }
+
+  /** Earliest timestamp that can still contribute to any window in the groupBy at queryTs.
+    *
+    * Rounding per-window against that window's own hop mirrors the admission bound in
+    * SawtoothMutationAggregator.updateIr / updateIrTiled - without it the bound can land mid-tile and
+    * exclude a tile the aggregator would have merged. None for unwindowed aggregations: they merge
+    * every value regardless of ts, so no lower bound is safe.
+    */
+  def smallestWindowStartMillis(groupBy: GroupBy, queryTs: Long): Option[Long] = {
+
+    val aggs = Option(groupBy.aggregations).map(_.iterator().toScala.toSeq).getOrElse(Seq.empty)
+    if (aggs.isEmpty) return None
+
+    val bounds = aggs.map { agg =>
+      val windows = Option(agg.windows).map(_.iterator().toScala.toSeq).getOrElse(Seq.empty)
+      if (windows.isEmpty || windows.contains(null)) None
+      else
+        Some(windows.map { w => TsUtils.round(queryTs - w.millis, DefaultResolution.calculateTailHop(w)) }.min)
+    }
+
+    if (bounds.contains(None)) None else Some(bounds.flatten.min)
   }
 }
