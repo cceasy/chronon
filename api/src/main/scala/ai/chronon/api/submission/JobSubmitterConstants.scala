@@ -120,6 +120,15 @@ object JobSubmitterConstants {
   val GcpDataprocClusterNameEnvVar = "GCP_DATAPROC_CLUSTER_NAME"
   val EnableUploadKVClientEnvVar = "ENABLE_UPLOAD_CLIENTS"
 
+  // Spark-on-Kubernetes environment variables. Only the image is mandatory: it must contain a
+  // Spark distribution matching the Chronon assembly's Spark/Scala build. Pod sizing is read from
+  // the job's own Spark properties, not from env.
+  val SparkK8sImageEnvVar = "SPARK_K8S_IMAGE"
+  val SparkK8sNamespaceEnvVar = "SPARK_K8S_NAMESPACE"
+  val SparkK8sSparkVersionEnvVar = "SPARK_K8S_SPARK_VERSION"
+  // Optional: omit to use the namespace's `default` service account.
+  val SparkK8sServiceAccountEnvVar = "SPARK_K8S_SERVICE_ACCOUNT"
+
   // AWS-specific environment variables
   // Deprecated: Use ClusterNameEnvVar instead
   val EmrClusterNameEnvVar = "EMR_CLUSTER_NAME"

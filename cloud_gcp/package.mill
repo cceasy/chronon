@@ -11,7 +11,7 @@ object `package` extends Cross[CloudGcpModule](build.Constants.scalaVersions) wi
 }
 
 trait CloudGcpModule extends Cross.Module[String] with build.BaseModule {
-  def moduleDeps = Seq(build.spark(crossValue), build.aggregator(crossValue), build.api(crossValue), build.online(crossValue))
+  def moduleDeps = Seq(build.spark(crossValue), build.aggregator(crossValue), build.api(crossValue), build.online(crossValue), build.cloud_k8s(crossValue))
   def bigqueryJarFile = Task.Source(moduleDir / "iceberg-bigquery-1.11.0-SNAPSHOT.jar")
 
   // Versions force-overridden to fix CVEs from uber-jar transitive deps.

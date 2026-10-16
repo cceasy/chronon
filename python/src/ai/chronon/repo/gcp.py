@@ -27,6 +27,14 @@ LOG = get_logger()
 
 # GCP DATAPROC SPECIFIC CONSTANTS
 DATAPROC_ENTRY = "ai.chronon.integrations.cloud_gcp.DataprocSubmitter"
+# Submits a SparkApplication to the Spark Operator instead of the Dataproc Jobs API, which starts a
+# launcher process on the cluster master per job. Opt-in via SPARK_K8S_ENABLED; Flink streaming is
+# unaffected and always goes through DATAPROC_ENTRY.
+GKE_SPARK_ENTRY = "ai.chronon.integrations.cloud_gcp.GkeSparkSubmitter"
+SPARK_K8S_ENABLED_ENV_VAR = "SPARK_K8S_ENABLED"
+# Batch Spark modes safe to route to K8s. Streaming is excluded (Flink, not Spark); interactive and
+# metastore modes keep the Dataproc path so their output parsing is untouched.
+SPARK_K8S_SUPPORTED_MODES = frozenset({"upload", "upload-to-kv", "backfill"})
 ZIPLINE_GCP_JAR_DEFAULT = "cloud_gcp_lib_deploy.jar"
 ZIPLINE_GCP_ONLINE_CLASS_DEFAULT = "ai.chronon.integrations.cloud_gcp.GcpApiImpl"
 ZIPLINE_GCP_FLINK_JAR_DEFAULT = "flink_assembly_deploy.jar"
@@ -60,6 +68,22 @@ class GcpRunner(Runner):
         self.flink_deployment_mode = args.get("flink_deployment_mode", "default")
 
         super().__init__(args, os.path.expanduser(jar_path))
+
+    @property
+    def spark_entry(self) -> str:
+        """Entry class for batch Spark submission.
+
+        Defaults to Dataproc; only the modes in SPARK_K8S_SUPPORTED_MODES can be diverted, so
+        enabling the flag cannot accidentally reroute Flink streaming or the metastore/fetch paths.
+        """
+        enabled = os.environ.get(SPARK_K8S_ENABLED_ENV_VAR, "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        if enabled and self.mode in SPARK_K8S_SUPPORTED_MODES:
+            return GKE_SPARK_ENTRY
+        return DATAPROC_ENTRY
 
     @staticmethod
     def get_gcp_project_id() -> str:
@@ -438,7 +462,7 @@ class GcpRunner(Runner):
                         if self.conf
                         else None,
                     )
-                    command = f"java -cp {self.jar_path} {DATAPROC_ENTRY} {dataproc_args}"
+                    command = f"java -cp {self.jar_path} {self.spark_entry} {dataproc_args}"
                     command_list.append(command)
             else:
                 user_args = ("{subcommand} {args} {additional_args}").format(
@@ -464,7 +488,7 @@ class GcpRunner(Runner):
                     if self.conf
                     else None,
                 )
-                command = f"java -cp {self.jar_path} {DATAPROC_ENTRY} {dataproc_args}"
+                command = f"java -cp {self.jar_path} {self.spark_entry} {dataproc_args}"
                 command_list.append(command)
 
         if len(command_list) > 1:
@@ -475,6 +499,13 @@ class GcpRunner(Runner):
                 )
                 pool.map(check_call, command_list)
         elif len(command_list) == 1:
+            if self.spark_entry == GKE_SPARK_ENTRY:
+                # GkeSparkSubmitter blocks until the SparkApplication reaches a terminal state and
+                # exits non-zero on failure, which check_output turns into CalledProcessError. The
+                # Dataproc job-id parsing and `gcloud dataproc jobs wait` below do not apply.
+                check_output(command_list[0], streaming=True)
+                return
+
             output = check_output(command_list[0]).decode("utf-8").split("\n")
             print(*output, sep="\n")
 
