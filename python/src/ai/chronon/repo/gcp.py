@@ -32,9 +32,10 @@ DATAPROC_ENTRY = "ai.chronon.integrations.cloud_gcp.DataprocSubmitter"
 # unaffected and always goes through DATAPROC_ENTRY.
 GKE_SPARK_ENTRY = "ai.chronon.integrations.cloud_gcp.GkeSparkSubmitter"
 SPARK_K8S_ENABLED_ENV_VAR = "SPARK_K8S_ENABLED"
-# Batch Spark modes safe to route to K8s. Streaming is excluded (Flink, not Spark); interactive and
-# metastore modes keep the Dataproc path so their output parsing is untouched.
-SPARK_K8S_SUPPORTED_MODES = frozenset({"upload", "upload-to-kv", "backfill"})
+# Modes that must never reach the Spark Operator. streaming/streaming-client are Flink, not Spark.
+# Both already return before spark_entry is consulted (run() hardcodes DATAPROC_ENTRY for them), so
+# this is belt-and-braces against a future refactor folding them into the generic branch.
+SPARK_K8S_EXCLUDED_MODES = frozenset({"streaming", "streaming-client"})
 ZIPLINE_GCP_JAR_DEFAULT = "cloud_gcp_lib_deploy.jar"
 ZIPLINE_GCP_ONLINE_CLASS_DEFAULT = "ai.chronon.integrations.cloud_gcp.GcpApiImpl"
 ZIPLINE_GCP_FLINK_JAR_DEFAULT = "flink_assembly_deploy.jar"
@@ -73,15 +74,16 @@ class GcpRunner(Runner):
     def spark_entry(self) -> str:
         """Entry class for batch Spark submission.
 
-        Defaults to Dataproc; only the modes in SPARK_K8S_SUPPORTED_MODES can be diverted, so
-        enabling the flag cannot accidentally reroute Flink streaming or the metastore/fetch paths.
+        Every mode reaching this property runs ai.chronon.spark.Driver, so the flag diverts all of
+        them. The modes that must not move are unreachable here by construction: info, fetch and
+        metastore return earlier in run(), and streaming/streaming-client hardcode DATAPROC_ENTRY.
         """
         enabled = os.environ.get(SPARK_K8S_ENABLED_ENV_VAR, "").strip().lower() in (
             "1",
             "true",
             "yes",
         )
-        if enabled and self.mode in SPARK_K8S_SUPPORTED_MODES:
+        if enabled and self.mode not in SPARK_K8S_EXCLUDED_MODES:
             return GKE_SPARK_ENTRY
         return DATAPROC_ENTRY
 
