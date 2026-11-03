@@ -28,7 +28,8 @@ class K8sFlinkSubmitterTest extends AnyFlatSpec {
 
   private def submitterWithExtra(extraConfig: Map[String, String] = Map.empty,
                                   extraJars: Array[String] = Array.empty,
-                                  podLabels: Map[String, String] = Map.empty): K8sFlinkSubmitter =
+                                  podLabels: Map[String, String] = Map.empty,
+                                  includeDefaultFlinkJars: Boolean = true): K8sFlinkSubmitter =
     new K8sFlinkSubmitter(
       flinkImage = "test-image:latest",
       buildInitContainerSpec = noopInitContainerSpec,
@@ -36,6 +37,8 @@ class K8sFlinkSubmitterTest extends AnyFlatSpec {
       extraJarNames = extraJars,
       defaultJarsBasePath = "gs://test-bucket/libs/",
       podTemplateLabels = podLabels
+      ,
+      includeDefaultFlinkJars = includeDefaultFlinkJars
     )
 
   private def config(jobProperties: Map[String, String] = Map.empty,
@@ -58,8 +61,33 @@ class K8sFlinkSubmitterTest extends AnyFlatSpec {
     assertEquals(MaxRetainedCheckpoints, cfg("state.checkpoints.num-retained"))
   }
 
-  it should "not set pipeline.jars — jars are on the classpath via FLINK_CLASSPATH env var" in {
+  it should "not set pipeline.jars — the job JAR is passed as job.jarURI" in {
     assertFalse(config().contains("pipeline.jars"))
+  }
+
+  it should "register additional JARs in pipeline.classpaths for the application classloader" in {
+    val spec = submitterWithExtra(
+      extraJars = Array("extra.jar"),
+      includeDefaultFlinkJars = false
+    ).buildFlinkDeploymentSpec(
+      jobId = "job",
+      mainClass = "ai.chronon.flink.FlinkJob",
+      mainJarUri = "gs://bucket/flink_assembly_deploy.jar",
+      jarUris = Array("gs://bucket/cloud_gcp_lib_deploy.jar"),
+      flinkCheckpointUri = checkpointUri,
+      maybeSavepointUri = None,
+      maybeFlinkJarsUri = None,
+      jobProperties = Map.empty,
+      args = Seq.empty,
+      serviceAccount = "flink",
+      namespace = "flink"
+    )
+    val configuration =
+      spec.get("flinkConfiguration").asInstanceOf[java.util.Map[String, String]].asScala.toMap
+
+    assertEquals(
+      "file:///opt/flink/usrlib/cloud_gcp_lib_deploy.jar;file:///opt/flink/usrlib/extra.jar",
+      configuration("pipeline.classpaths"))
   }
 
   it should "not include cloud-specific keys by default (no extraFlinkConfig)" in {

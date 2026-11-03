@@ -44,7 +44,11 @@ class K8sFlinkSubmitter(
     k8sConfig: Option[Config] = None,
     ingressBaseUrl: Option[String] = None,
     podTemplateLabels: Map[String, String] = Map.empty,
-    flinkUiProxyEnabled: Boolean = false
+    flinkUiProxyEnabled: Boolean = false,
+    includeDefaultFlinkJars: Boolean = true,
+    deploymentDefaults: K8sFlinkSubmitter.FlinkDeploymentDefaults = K8sFlinkSubmitter.FlinkDeploymentDefaults(),
+    customizeFlinkDeploymentSpec: java.util.HashMap[String, Object] => Unit = _ => (),
+    deploymentNameForJob: String => String = jobId => K8sFlinkSubmitter.sanitizeDeploymentName(s"flink-$jobId")
 ) {
   import K8sFlinkSubmitter._
 
@@ -291,7 +295,8 @@ class K8sFlinkSubmitter(
   private[cloud_k8s] def buildJobSpec(localJarUri: String,
                                       mainClass: String,
                                       args: Seq[String],
-                                      maybeSavepointUri: Option[String]): java.util.HashMap[String, Object] = {
+                                      maybeSavepointUri: Option[String],
+                                      upgradeMode: String = "savepoint"): java.util.HashMap[String, Object] = {
     val job = new java.util.HashMap[String, Object]()
     job.put("jarURI", localJarUri)
     job.put("entryClass", mainClass)
@@ -299,46 +304,56 @@ class K8sFlinkSubmitter(
     // Operator validates parallelism > 0; actual job-level parallelism is set inside the Flink job itself
     job.put("parallelism", Integer.valueOf(1))
     job.put("state", "running")
-    // Always use savepoint upgradeMode so the operator does not auto-restart cold in case the Flink Operator
-    // triggers a restart.
     // Note: upgradeMode and initialSavepointPath are independent: omitting the path on a fresh submission starts
     // cold but future operator driven restarts flow through the orchestrator checkpoint path.
-    job.put("upgradeMode", "savepoint")
+    job.put("upgradeMode", upgradeMode)
     maybeSavepointUri.foreach(uri => job.put("initialSavepointPath", uri))
     job
   }
 
-  def submit(jobId: String,
-             mainClass: String,
-             mainJarUri: String,
-             jarUris: Array[String],
-             flinkCheckpointUri: String,
-             maybeSavepointUri: Option[String],
-             maybeFlinkJarsUri: Option[String],
-             jobProperties: Map[String, String],
-             args: Seq[String],
-             serviceAccount: String,
-             namespace: String,
-             envVars: Map[String, String] = Map.empty,
-             nodeSelector: Map[String, String] = Map.empty,
-             groupByName: Option[String] = None,
-             labels: Map[String, String] = Map.empty): String = {
+  /** Builds the complete `FlinkDeployment.spec` without touching Kubernetes. This keeps the
+    * Operator-CR shape testable while `submit` remains responsible for API access and lifecycle.
+    */
+  def buildFlinkDeploymentSpec(jobId: String,
+                               mainClass: String,
+                               mainJarUri: String,
+                               jarUris: Array[String],
+                               flinkCheckpointUri: String,
+                               maybeSavepointUri: Option[String],
+                               maybeFlinkJarsUri: Option[String],
+                               jobProperties: Map[String, String],
+                               args: Seq[String],
+                               serviceAccount: String,
+                               namespace: String,
+                               envVars: Map[String, String] = Map.empty,
+                               nodeSelector: Map[String, String] = Map.empty,
+                               groupByName: Option[String] = None,
+                               labels: Map[String, String] = Map.empty): java.util.HashMap[String, Object] = {
 
-    val deploymentName = sanitizeDeploymentName(s"flink-$jobId")
     val basePath = maybeFlinkJarsUri.getOrElse(defaultJarsBasePath)
-    val flinkJars = additionalFlinkJars(basePath) ++ extraJarNames.map { name =>
-      val base = if (basePath.endsWith("/")) basePath else basePath + "/"
-      base + name
-    }
+    val flinkJars =
+      (if (includeDefaultFlinkJars) additionalFlinkJars(basePath) else Array.empty[String]) ++
+        extraJarNames.map { name =>
+          val base = if (basePath.endsWith("/")) basePath else basePath + "/"
+          base + name
+        }
     val allJarUris = (jarUris ++ flinkJars).distinct
     val tier = parseTmMemoryTier(jobProperties)
 
-    val flinkConfiguration = buildFlinkConfiguration(flinkCheckpointUri, jobProperties)
+    // The application-mode user classloader uses pipeline.jars/pipeline.classpaths. In particular,
+    // it does not expand the JVM-level FLINK_CLASSPATH shell variable, so cloud JARs downloaded
+    // next to the job JAR must be registered here explicitly.
+    val classpathJarUris = allJarUris.distinct
+      .map(uri => s"file://${deploymentDefaults.jobJarLocalDir}/${uri.split("/").last}")
+    val flinkConfiguration =
+      if (classpathJarUris.isEmpty) buildFlinkConfiguration(flinkCheckpointUri, jobProperties)
+      else buildFlinkConfiguration(flinkCheckpointUri, jobProperties) +
+        ("pipeline.classpaths" -> classpathJarUris.mkString(";"))
     val effectivePodLabels = buildEffectivePodLabels(groupByName, labels)
 
     val spec = new java.util.HashMap[String, Object]()
     spec.put("image", flinkImage)
-    spec.put("flinkVersion", "v1_20")
+    spec.put("flinkVersion", deploymentDefaults.flinkVersion)
     spec.put("serviceAccount", serviceAccount)
     spec.put("flinkConfiguration", flinkConfiguration.asJava)
 
@@ -374,7 +389,7 @@ class K8sFlinkSubmitter(
       "jobManager",
       buildComponentSpec(
         memory = jmPodMemory,
-        cpu = 1.0,
+        cpu = deploymentDefaults.jobManagerCpu.getOrElse(1.0),
         replicas = Some(1),
         containerSpec.initContainers,
         allEnvVars,
@@ -388,7 +403,7 @@ class K8sFlinkSubmitter(
       "taskManager",
       buildComponentSpec(
         memory = tmPodMemory,
-        cpu = tier.taskSlots.toDouble,
+        cpu = deploymentDefaults.taskManagerCpu.getOrElse(tier.taskSlots.toDouble),
         replicas = None,
         containerSpec.initContainers,
         allEnvVars,
@@ -399,9 +414,48 @@ class K8sFlinkSubmitter(
       )
     )
 
-    val localJarUri = s"local:///opt/flink/usrlib/${mainJarUri.split("/").last}"
-    val job = buildJobSpec(localJarUri, mainClass, args, maybeSavepointUri)
+    val localJarUri =
+      s"local://${deploymentDefaults.jobJarLocalDir}/${mainJarUri.split("/").last}"
+    val job = buildJobSpec(localJarUri, mainClass, args, maybeSavepointUri, deploymentDefaults.upgradeMode)
     spec.put("job", job)
+    customizeFlinkDeploymentSpec(spec)
+    spec
+  }
+
+  def submit(jobId: String,
+             mainClass: String,
+             mainJarUri: String,
+             jarUris: Array[String],
+             flinkCheckpointUri: String,
+             maybeSavepointUri: Option[String],
+             maybeFlinkJarsUri: Option[String],
+             jobProperties: Map[String, String],
+             args: Seq[String],
+             serviceAccount: String,
+             namespace: String,
+             envVars: Map[String, String] = Map.empty,
+             nodeSelector: Map[String, String] = Map.empty,
+             groupByName: Option[String] = None,
+             labels: Map[String, String] = Map.empty): String = {
+
+    val deploymentName = deploymentNameForJob(jobId)
+    val spec = buildFlinkDeploymentSpec(
+      jobId = jobId,
+      mainClass = mainClass,
+      mainJarUri = mainJarUri,
+      jarUris = jarUris,
+      flinkCheckpointUri = flinkCheckpointUri,
+      maybeSavepointUri = maybeSavepointUri,
+      maybeFlinkJarsUri = maybeFlinkJarsUri,
+      jobProperties = jobProperties,
+      args = args,
+      serviceAccount = serviceAccount,
+      namespace = namespace,
+      envVars = envVars,
+      nodeSelector = nodeSelector,
+      groupByName = groupByName,
+      labels = labels
+    )
 
     val client = k8sClient
 
@@ -582,6 +636,13 @@ class K8sFlinkSubmitter(
 }
 
 object K8sFlinkSubmitter {
+  case class FlinkDeploymentDefaults(
+      flinkVersion: String = "v1_20",
+      jobJarLocalDir: String = "/opt/flink/usrlib",
+      upgradeMode: String = "savepoint",
+      jobManagerCpu: Option[Double] = None,
+      taskManagerCpu: Option[Double] = None
+  )
 
   /** Holds the pod-level additions produced by a cloud-specific init container builder.
     * Fields map directly to the Flink Kubernetes Operator's pod template structure.
